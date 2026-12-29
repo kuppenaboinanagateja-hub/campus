@@ -1,0 +1,303 @@
+import streamlit as st
+import pandas as pd
+from datetime import datetime
+import random
+
+# Page Configuration
+st.set_page_config(page_title="Campus Cravings – Smart Canteen", page_icon="🍔", layout="wide")
+
+# -------------------- SESSION STATE INITIALIZATION --------------------
+
+if "menu_df" not in st.session_state:
+    st.session_state.menu_df = pd.DataFrame([
+        {"ID": 101, "Item": "Masala Maggi", "Category": "Late-Night Cravings", "Price": 40, "Type": "Veg", "Available": True},
+        {"ID": 102, "Item": "Paneer Tikka Roll", "Category": "Snacks", "Price": 75, "Type": "Veg", "Available": True},
+        {"ID": 103, "Item": "Chicken Biryani", "Category": "Meals", "Price": 120, "Type": "Non-Veg", "Available": True},
+        {"ID": 104, "Item": "Samosa (2 pcs)", "Category": "Snacks", "Price": 30, "Type": "Veg", "Available": True},
+        {"ID": 105, "Item": "Cold Coffee", "Category": "Beverages", "Price": 55, "Type": "Veg", "Available": True},
+        {"ID": 106, "Item": "Veg Fried Rice", "Category": "Meals", "Price": 85, "Type": "Veg", "Available": True},
+        {"ID": 107, "Item": "Chicken Shawarma", "Category": "Snacks", "Price": 95, "Type": "Non-Veg", "Available": False},
+        {"ID": 108, "Item": "Masala Chai", "Category": "Beverages", "Price": 20, "Type": "Veg", "Available": True},
+    ])
+
+if "cart" not in st.session_state:
+    # Dictionary format: {item_id: quantity}
+    st.session_state.cart = {}
+
+if "orders_df" not in st.session_state:
+    # Seeded with initial sample orders so the analytics dashboard renders immediately
+    st.session_state.orders_df = pd.DataFrame([
+        {
+            "Order ID": "CC-1001",
+            "Student": "Rahul Sharma",
+            "Location": "Boys Hostel Block A, Room 204",
+            "Items": "Masala Maggi (2), Cold Coffee (1)",
+            "Total": 135.0,
+            "Payment": "UPI",
+            "Status": "Delivered",
+            "Timestamp": "2026-12-29 12:45:00"
+        },
+        {
+            "Order ID": "CC-1002",
+            "Student": "Ananya Reddy",
+            "Location": "Main Library Gate",
+            "Items": "Paneer Tikka Roll (1), Masala Chai (2)",
+            "Total": 115.0,
+            "Payment": "Cash on Delivery",
+            "Status": "Out for Delivery",
+            "Timestamp": "2026-12-29 13:15:00"
+        }
+    ])
+
+if "item_sales" not in st.session_state:
+    st.session_state.item_sales = {
+        "Masala Maggi": 2,
+        "Cold Coffee": 1,
+        "Paneer Tikka Roll": 1,
+        "Masala Chai": 2
+    }
+
+# -------------------- SIDEBAR NAVIGATION --------------------
+
+st.sidebar.title("🍔 Campus Cravings")
+st.sidebar.caption("Smart Canteen & Hostel Delivery System")
+
+page = st.sidebar.radio(
+    "Navigate",
+    ["🍽️ Student Menu & Order", "📦 Track Orders", "📊 Canteen Dashboard"]
+)
+
+# Live Cart Summary Badge in Sidebar
+total_cart_items = sum(st.session_state.cart.values())
+st.sidebar.divider()
+st.sidebar.metric("🛒 Items in Cart", total_cart_items)
+
+# ==============================================================================
+# PAGE 1: STUDENT MENU, CART & BILL GENERATION
+# ==============================================================================
+if page == "🍽️ Student Menu & Order":
+    st.title("🍽️ Campus Canteen Menu")
+    st.write("Browse fresh meals and snacks available right now across campus.")
+
+    col_menu, col_cart = st.columns([2, 1], gap="large")
+
+    # --- LEFT COLUMN: SEARCH, FILTER & MENU ---
+    with col_menu:
+        f1, f2, f3 = st.columns([2, 1, 1])
+        search_query = f1.text_input("🔍 Search food item", placeholder="e.g., Maggi, Biryani, Coffee...")
+        categories = ["All"] + list(st.session_state.menu_df["Category"].unique())
+        selected_cat = f2.selectbox("Category", categories)
+        veg_only = f3.checkbox("Veg Only 🟢", value=False)
+
+        # Filter Pandas DataFrame
+        df = st.session_state.menu_df.copy()
+        if search_query:
+            df = df[df["Item"].str.contains(search_query, case=False, na=False)]
+        if selected_cat != "All":
+            df = df[df["Category"] == selected_cat]
+        if veg_only:
+            df = df[df["Type"] == "Veg"]
+
+        st.subheader(f"Menu Items ({len(df)})")
+
+        if df.empty:
+            st.info("No matching food items found.")
+        else:
+            for _, row in df.iterrows():
+                with st.container(border=True):
+                    c1, c2, c3, c4 = st.columns([3, 1.5, 1.5, 1.5])
+                    badge = "🟢" if row["Type"] == "Veg" else "🔴"
+                    c1.markdown(f"**{badge} {row['Item']}**")
+                    c1.caption(f"Category: {row['Category']}")
+                    c2.markdown(f"**₹{row['Price']}**")
+                    
+                    if row["Available"]:
+                        c3.success("In Stock")
+                        if c4.button("➕ Add", key=f"add_{row['ID']}", use_container_width=True):
+                            st.session_state.cart[row["ID"]] = st.session_state.cart.get(row["ID"], 0) + 1
+                            st.rerun()
+                    else:
+                        c3.error("Sold Out")
+                        c4.button("Unavailable", key=f"unavail_{row['ID']}", disabled=True, use_container_width=True)
+
+    # --- RIGHT COLUMN: CART, QUANTITY MANAGEMENT & BILLING ---
+    with col_cart:
+        st.subheader("🛒 Your Cart & Bill")
+
+        if not st.session_state.cart:
+            st.info("Your cart is empty. Add items from the menu to place an order.")
+        else:
+            cart_rows = []
+            subtotal = 0.0
+
+            for item_id, qty in list(st.session_state.cart.items()):
+                item_info = st.session_state.menu_df[st.session_state.menu_df["ID"] == item_id].iloc[0]
+                line_total = item_info["Price"] * qty
+                subtotal += line_total
+                cart_rows.append({
+                    "ID": item_id,
+                    "Item": item_info["Item"],
+                    "Price": item_info["Price"],
+                    "Qty": qty,
+                    "Total": line_total
+                })
+
+            # Interactive Quantity Controls
+            for item in cart_rows:
+                with st.container(border=True):
+                    q1, q2, q3, q4 = st.columns([3, 1, 1, 1])
+                    q1.markdown(f"**{item['Item']}**\n\n₹{item['Price']} × {item['Qty']} = **₹{item['Total']}**")
+                    if q2.button("➖", key=f"dec_{item['ID']}"):
+                        if st.session_state.cart[item["ID"]] > 1:
+                            st.session_state.cart[item["ID"]] -= 1
+                        else:
+                            del st.session_state.cart[item["ID"]]
+                        st.rerun()
+                    if q3.button("➕", key=f"inc_{item['ID']}"):
+                        st.session_state.cart[item["ID"]] += 1
+                        st.rerun()
+                    if q4.button("🗑️", key=f"del_{item['ID']}"):
+                        del st.session_state.cart[item["ID"]]
+                        st.rerun()
+
+            # Bill Breakdown
+            gst = round(subtotal * 0.05, 2)
+            delivery_fee = 10.0
+            grand_total = round(subtotal + gst + delivery_fee, 2)
+
+            st.markdown("### 🧾 Itemized Bill")
+            bill_df = pd.DataFrame(cart_rows)[["Item", "Qty", "Price", "Total"]]
+            st.dataframe(bill_df, hide_index=True, use_container_width=True)
+
+            st.write(f"**Subtotal:** ₹{subtotal:.2f}")
+            st.write(f"**GST (5%):** ₹{gst:.2f}")
+            st.write(f"**Campus Delivery Fee:** ₹{delivery_fee:.2f}")
+            st.markdown(f"#### **Grand Total: ₹{grand_total:.2f}**")
+
+            st.divider()
+
+            # Checkout Form
+            with st.form("checkout_form"):
+                student_name = st.text_input("Student Name", placeholder="Enter your full name")
+                delivery_loc = st.text_input("Hostel / Block / Room No.", placeholder="e.g., Girls Hostel Block B, Room 108")
+                payment_mode = st.selectbox("Payment Method", ["UPI (GPay / PhonePe / Paytm)", "Cash on Delivery", "Campus Wallet"])
+                submitted = st.form_submit_button("✅ Confirm & Place Order", use_container_width=True)
+
+                if submitted:
+                    if not student_name.strip() or not delivery_loc.strip():
+                        st.error("Please fill in both your name and campus delivery location.")
+                    else:
+                        order_id = f"CC-{random.randint(1003, 9999)}"
+                        items_summary = ", ".join([f"{r['Item']} ({r['Qty']})" for r in cart_rows])
+
+                        # Update Item Sales Tracker
+                        for r in cart_rows:
+                            st.session_state.item_sales[r["Item"]] = st.session_state.item_sales.get(r["Item"], 0) + r["Qty"]
+
+                        # Append to Orders DataFrame
+                        new_order = pd.DataFrame([{
+                            "Order ID": order_id,
+                            "Student": student_name.strip(),
+                            "Location": delivery_loc.strip(),
+                            "Items": items_summary,
+                            "Total": grand_total,
+                            "Payment": payment_mode,
+                            "Status": "Order Placed",
+                            "Timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        }])
+                        st.session_state.orders_df = pd.concat([new_order, st.session_state.orders_df], ignore_index=True)
+
+                        # Clear Cart
+                        st.session_state.cart = {}
+                        st.success(f"🎉 Order **{order_id}** placed! Track it in the **Track Orders** tab.")
+                        elif page == "📦 Track Orders":
+st.title("📦 Live Order Tracking")
+st.write("Track active deliveries or update preparation status (Canteen Staff view).")
+orders = st.session_state.orders_df
+# Search by Order ID or Student Name
+track_search = st.text_input("Search by Order ID or Student Name", placeholder="e.g., CC-1001 or Rahul")
+if track_search:
+orders = orders[
+orders["Order ID"].str.contains(track_search, case=False, na=False) |
+orders["Student"].str.contains(track_search, case=False, na=False)
+]
+status_steps = ["Order Placed", "Preparing", "Out for Delivery", "Delivered"]
+for idx, order in orders.iterrows():
+with st.container(border=True):
+c1, c2, c3 = st.columns([3, 2, 1.5])
+c1.markdown(f"### {order['Order ID']} — {order['Student']}")
+c1.write(f"Items: {order['Items']}")
+c1.caption(f"📍 {order['Location']} | 🕒 {order['Timestamp']}")
+# Visual Progress Bar
+current_step = status_steps.index(order["Status"]) if order["Status"] in status_steps else 0
+progress_val = (current_step + 1) / len(status_steps)
+c2.markdown(f"Status: {order['Status']}")
+c2.progress(progress_val)
+c2.write(f"Total Paid: ₹{order['Total']:.2f} ({order['Payment']})")
+# Canteen Staff Status Updater
+new_status = c3.selectbox(
+"Update Status",
+status_steps,
+index=current_step,
+key=f"status_{order['Order ID']}"
+)
+if new_status != order["Status"]:
+st.session_state.orders_df.loc[
+st.session_state.orders_df["Order ID"] == order["Order ID"], "Status"
+] = new_status
+st.rerun()
+elif page == "📊 Canteen Dashboard":
+st.title("📊 Canteen Management Dashboard")
+st.write("Real-time overview of campus orders, revenue, top-selling dishes, and stock availability.")
+orders_df = st.session_state.orders_df
+# --- KPI METRICS ---
+total_orders = len(orders_df)
+total_sales = orders_df["Total"].sum()
+active_orders = len(orders_df[orders_df["Status"] != "Delivered"])
+top_item = max(st.session_state.item_sales, key=st.session_state.item_sales.get) if st.session_state.item_sales else "N/A"
+k1, k2, k3, k4 = st.columns(4)
+k1.metric("Total Orders", total_orders)
+k2.metric("Total Sales Revenue", f"₹{total_sales:,.2f}")
+k3.metric("Active Orders", active_orders)
+k4.metric("Most Popular Item", top_item)
+st.divider()
+# --- CHARTS: POPULAR FOOD ITEMS & SALES ---
+ch1, ch2 = st.columns(2)
+with ch1:
+st.subheader("🔥 Popular Food Items (Units Sold)")
+if st.session_state.item_sales:
+pop_df = pd.DataFrame(
+list(st.session_state.item_sales.items()),
+columns=["Food Item", "Units Sold"]
+).sort_values(by="Units Sold", ascending=False)
+st.bar_chart(pop_df.set_index("Food Item"))
+else:
+st.info("No sales data yet.")
+with ch2:
+st.subheader("📦 Orders by Status")
+status_counts = orders_df["Status"].value_counts()
+st.bar_chart(status_counts)
+st.divider()
+# --- ORDER HISTORY TABLE ---
+st.subheader("📜 Complete Order History")
+st.dataframe(orders_df, hide_index=True, use_container_width=True)
+# Download Orders CSV
+csv_data = orders_df.to_csv(index=False).encode("utf-8")
+st.download_button(
+label="⬇️ Export Order History (CSV)",
+data=csv_data,
+file_name="campus_cravings_orders.csv",
+mime="text/csv"
+)
+st.divider()
+# --- QUICK MENU AVAILABILITY MANAGER ---
+st.subheader("⚙️ Manage Food Item Availability")
+edited_menu = st.data_editor(
+st.session_state.menu_df,
+hide_index=True,
+use_container_width=True,
+disabled=["ID", "Item", "Category", "Price", "Type"]
+)
+if not edited_menu.equals(st.session_state.menu_df):
+st.session_state.menu_df = edited_menu
+st.success("Menu availability updated!")
